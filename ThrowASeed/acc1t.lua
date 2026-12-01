@@ -101,7 +101,7 @@ local function updateCounter()
 end
 
 -- Hubungkan ke ClientState.Event untuk menangkap GiftOffer masuk
-local ClientState = require(LocalPlayer:WaitForChild("ClientState"))
+local ClientState = require(LocalPlayer.PlayerScripts:WaitForChild("ClientState"))
 
 local offerConnection
 offerConnection = ClientState.Event.Event:Connect(function(eventName, payload)
