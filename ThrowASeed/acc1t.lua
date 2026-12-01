@@ -151,4 +151,53 @@ end
 task.spawn(function()
 	while screenGui.Parent do
 		if isRunning then
-			-- Cek jika ada daftar pending
+			-- Cek jika ada daftar pending gifts di dalam ClientState
+			if type(ClientState) == "table" then
+				local pending = ClientState.gifts or ClientState.pendingGifts or ClientState.incomingGifts
+				if type(pending) == "table" then
+					for k, v in pairs(pending) do
+						acceptGift(type(v) == "table" and v or { id = k })
+					end
+				end
+			end
+
+			-- Cek UI prompt yang muncul di PlayerGui
+			local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+			if playerGui then
+				for _, guiObj in ipairs(playerGui:GetDescendants()) do
+					if guiObj:IsA("TextButton") and guiObj.Visible then
+						local t = guiObj.Text:lower()
+						local full = guiObj:GetFullName():lower()
+						if (t == "accept" or guiObj.Name:lower():find("accept")) and full:find("gift") then
+							if type(firesignal) == "function" then
+								pcall(firesignal, guiObj.MouseButton1Click)
+								pcall(firesignal, guiObj.Activated)
+							end
+						end
+					end
+				end
+			end
+		end
+		task.wait(0.15)
+	end
+end)
+
+toggleBtn.MouseButton1Click:Connect(function()
+	isRunning = not isRunning
+	if isRunning then
+		toggleBtn.Text = "AUTO ACCEPT: ON"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
+		statusLabel.Text = string.format("Status: ON | Accepted: %d", acceptedCount)
+		statusLabel.TextColor3 = Color3.fromRGB(74, 222, 128)
+	else
+		toggleBtn.Text = "AUTO ACCEPT: OFF"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
+		statusLabel.Text = string.format("Status: OFF | Accepted: %d", acceptedCount)
+		statusLabel.TextColor3 = Color3.fromRGB(248, 113, 113)
+	end
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	isRunning = false
+	screenGui:Destroy()
+end)
