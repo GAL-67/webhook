@@ -10,7 +10,7 @@ local Balance = require(ReplicatedStorage:WaitForChild("Balance"))
 local function resolveClientState()
 	-- 1. Cek lokasi standar (PlayerScripts / ReplicatedStorage / LocalPlayer)
 	local candidates = {
-		LocalPlayer:FindFirstChild("ClientState", true),
+		LocalPlayer.PlayerScripts:FindFirstChild("ClientState", true),
 		ReplicatedStorage:FindFirstChild("ClientState", true),
 	}
 
