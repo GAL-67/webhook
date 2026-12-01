@@ -61,7 +61,7 @@ if not ClientState then
 	return
 end
 
-local TARGET_USER_ID = 11611120336
+local TARGET_USER_ID = 12097033177
 local MIN_INCOME = 1e12 -- 1T/s
 local MAX_INCOME = 2e12 -- Eksklusif (< 2T/s, mencakup 1T sampai 1.999T)
 
