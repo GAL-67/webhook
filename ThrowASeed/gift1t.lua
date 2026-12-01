@@ -4,8 +4,62 @@ local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 local RequestRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Request")
-local ClientState = require(LocalPlayer:WaitForChild("ClientState"))
 local Balance = require(ReplicatedStorage:WaitForChild("Balance"))
+
+-- Pencari ClientState otomatis (Anti Infinite Yield)
+local function resolveClientState()
+	-- 1. Cek lokasi standar (PlayerScripts / ReplicatedStorage / LocalPlayer)
+	local candidates = {
+		LocalPlayer:FindFirstChild("ClientState", true),
+		ReplicatedStorage:FindFirstChild("ClientState", true),
+	}
+
+	local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+	if ps then
+		table.insert(candidates, ps:FindFirstChild("ClientState", true))
+	end
+
+	for _, mod in ipairs(candidates) do
+		if mod and mod:IsA("ModuleScript") then
+			local ok, res = pcall(require, mod)
+			if ok and type(res) == "table" and type(res.plants) == "table" then
+				return res
+			end
+		end
+	end
+
+	-- 2. Scan module yang sudah di-load oleh game di executor
+	if type(getloadedmodules) == "function" then
+		for _, mod in ipairs(getloadedmodules()) do
+			if mod.Name == "ClientState" or mod.Name:find("State") then
+				local ok, res = pcall(require, mod)
+				if ok and type(res) == "table" and type(res.plants) == "table" then
+					return res
+				end
+			end
+		end
+	end
+
+	-- 3. Fallback scan garbage collector (getgc) jika module disamarkan
+	if type(getgc) == "function" then
+		for _, v in ipairs(getgc(true)) do
+			if type(v) == "table" and type(rawget(v, "plants")) == "table" then
+				local first = v.plants[1]
+				if first == nil or (type(first) == "table" and rawget(first, "id") ~= nil) then
+					return v
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local ClientState = resolveClientState()
+if not ClientState then
+	warn("[DirectGifter] Gagal menemukan tabel ClientState.plants!")
+	return
+end
 
 local TARGET_USER_ID = 11611120336
 local MIN_INCOME = 1e12 -- 1T/s
@@ -28,7 +82,7 @@ local function getTargetInServer()
 	return nil
 end
 
--- Ambil semua tanaman di inventory (not placed) dalam rentang 1T - 1.999T langsung dari ClientState.plants
+-- Ambil semua tanaman di inventory (not placed) dalam rentang 1T - 1.999T
 local function getMatchingPlants()
 	local matches = {}
 	local plantsList = ClientState.plants
@@ -44,7 +98,6 @@ local function getMatchingPlants()
 		end
 	end
 
-	-- Urutkan dari terbesar ke terkecil dalam rentang 1T (1.99T dulu -> 1.0T)
 	table.sort(matches, function(a, b)
 		local incA = tonumber(a.income) or 0
 		local incB = tonumber(b.income) or 0
@@ -141,14 +194,12 @@ local function setStatus(text, color)
 	statusLabel.TextColor3 = color or Color3.fromRGB(220, 220, 230)
 end
 
--- Proses Equip langsung by ID -> Gift -> Tunggu Diterima
 local function processPlantGift(plant, targetPlayer, remainingCount)
 	local shortInc = "$" .. tostring(Balance.Short(plant.income or 0)) .. "/s"
 	local plantTitle = tostring(plant.plant or "Plant") .. " (" .. shortInc .. ")"
 
 	setStatus(string.format("Equipping %s [Sisa: %d]", plantTitle, remainingCount), Color3.fromRGB(250, 204, 21))
 
-	-- Jika sedang memegang item lain, drop dulu agar equip baru bersih
 	local currentHold = LocalPlayer:GetAttribute("Holding")
 	if currentHold ~= nil and currentHold ~= plant.id then
 		pcall(function()
@@ -157,7 +208,6 @@ local function processPlantGift(plant, targetPlayer, remainingCount)
 		task.wait(0.15)
 	end
 
-	-- Equip langsung pakai Remote "Equip" dengan ID tanaman (bypass limit 300 UI)
 	if LocalPlayer:GetAttribute("Holding") ~= plant.id then
 		local eqOk, eqSuccess, eqMsg = pcall(function()
 			return RequestRemote:InvokeServer("Equip", {
@@ -172,7 +222,6 @@ local function processPlantGift(plant, targetPlayer, remainingCount)
 		end
 	end
 
-	-- Pastikan attribute Holding sudah sinkron ke ID tanaman ini
 	local waitHold = 0
 	while LocalPlayer:GetAttribute("Holding") ~= plant.id and waitHold < 20 do
 		if not isRunning then return false end
@@ -198,7 +247,6 @@ local function processPlantGift(plant, targetPlayer, remainingCount)
 		return false
 	end
 
-	-- Tunggu sampai penerima menerima gift (Holding menjadi nil / berubah)
 	setStatus("Waiting accept: " .. plantTitle, Color3.fromRGB(192, 132, 252))
 	local elapsed = 0
 	while isRunning do
@@ -245,12 +293,11 @@ local function startDirectLoop()
 
 			local queue = getMatchingPlants()
 			if #queue == 0 then
-				setStatus("Selesai! Tidak ada lagi tanaman 1T - 1.99T di inventory.", Color3.fromRGB(74, 222, 128))
+				setStatus("Selesai! Tidak ada lagi tanaman 1T - 1.99T.", Color3.fromRGB(74, 222, 128))
 				task.wait(3)
 				continue
 			end
 
-			-- Kirim tanaman urutan pertama (terbesar di rentang 1T - 1.99T)
 			processPlantGift(queue[1], targetPlayer, #queue)
 			task.wait(0.2)
 		end
