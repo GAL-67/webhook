@@ -4,82 +4,21 @@ local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 local RequestRemote = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Request")
+local ClientState = require(LocalPlayer:WaitForChild("ClientState"))
+local Balance = require(ReplicatedStorage:WaitForChild("Balance"))
 
 local TARGET_USER_ID = 11611120336
 local MIN_INCOME = 1e12 -- 1T/s
-local MAX_INCOME = 2e12 -- Batas atas eksklusif (< 2T/s, mencakup 1T sampai 1.999T)
+local MAX_INCOME = 2e12 -- Eksklusif (< 2T/s, mencakup 1T sampai 1.999T)
 
 -- Hapus UI lama jika di-execute ulang
 local parentGui = (gethui and gethui()) or CoreGui
-local oldGui = parentGui:FindFirstChild("InteliusAutoGifter1TOnly")
+local oldGui = parentGui:FindFirstChild("InteliusDirectGifter1T")
 if oldGui then oldGui:Destroy() end
 
 local isRunning = false
+local sentCount = 0
 
--- Parser angka suffix (K, M, B, T, Qa, Qi, Sx, Sp, Oc, No, Dc)
-local Multipliers = {
-	k = 1e3,
-	m = 1e6,
-	b = 1e9,
-	t = 1e12,
-	qa = 1e15,
-	qi = 1e18,
-	sx = 1e21,
-	sp = 1e24,
-	oc = 1e27,
-	no = 1e30,
-	dc = 1e33
-}
-
-local function parseIncome(rawText)
-	if not rawText or rawText == "" then return 0 end
-	local cleaned = rawText:gsub(",", ""):gsub("%$", ""):gsub("/s", ""):gsub("%s+", "")
-	local numStr, suffix = cleaned:match("^([%d%.]+)([a-zA-Z]*)$")
-	local num = tonumber(numStr) or 0
-	
-	if suffix and suffix ~= "" then
-		local mult = Multipliers[suffix:lower()]
-		if mult then
-			return num * mult
-		end
-	end
-	return num
-end
-
--- Simulasi klik tombol UI (ImageButton / GuiButton) di Delta Executor
-local function clickButton(btn)
-	if not btn then return false end
-
-	if not btn:IsA("GuiButton") then
-		btn = btn:FindFirstAncestorWhichIsA("GuiButton") or btn.Parent
-	end
-	if not btn then return false end
-
-	local events = {"MouseButton1Click", "Activated", "MouseButton1Down"}
-	local fired = false
-
-	for _, eventName in ipairs(events) do
-		local signal = btn[eventName]
-		if signal then
-			if firesignal then
-				pcall(function()
-					firesignal(signal)
-					fired = true
-				end)
-			elseif getconnections then
-				pcall(function()
-					for _, conn in ipairs(getconnections(signal)) do
-						conn:Fire()
-						fired = true
-					end
-				end)
-			end
-		end
-	end
-	return fired
-end
-
--- Cek apakah penerima ada di server yang sama
 local function getTargetInServer()
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr.UserId == TARGET_USER_ID then
@@ -89,15 +28,44 @@ local function getTargetInServer()
 	return nil
 end
 
--- UI Minimalis On/Off
+-- Ambil semua tanaman di inventory (not placed) dalam rentang 1T - 1.999T langsung dari ClientState.plants
+local function getMatchingPlants()
+	local matches = {}
+	local plantsList = ClientState.plants
+
+	if type(plantsList) ~= "table" then
+		return matches
+	end
+
+	for _, plant in ipairs(plantsList) do
+		local inc = tonumber(plant.income) or 0
+		if not plant.placed and inc >= MIN_INCOME and inc < MAX_INCOME then
+			table.insert(matches, plant)
+		end
+	end
+
+	-- Urutkan dari terbesar ke terkecil dalam rentang 1T (1.99T dulu -> 1.0T)
+	table.sort(matches, function(a, b)
+		local incA = tonumber(a.income) or 0
+		local incB = tonumber(b.income) or 0
+		if incA ~= incB then
+			return incA > incB
+		end
+		return tostring(a.id) < tostring(b.id)
+	end)
+
+	return matches
+end
+
+-- UI Minimalis Hitam-Merah
 local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "InteliusAutoGifter1TOnly"
+screenGui.Name = "InteliusDirectGifter1T"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = parentGui
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 260, 0, 145)
-mainFrame.Position = UDim2.new(0.5, -130, 0.5, -72)
+mainFrame.Size = UDim2.new(0, 275, 0, 165)
+mainFrame.Position = UDim2.new(0.5, -137, 0.5, -82)
 mainFrame.BackgroundColor3 = Color3.fromRGB(14, 14, 17)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -115,7 +83,7 @@ local titleLabel = Instance.new("TextLabel")
 titleLabel.Size = UDim2.new(1, -40, 0, 32)
 titleLabel.Position = UDim2.new(0, 12, 0, 4)
 titleLabel.BackgroundTransparency = 1
-titleLabel.Text = "AUTO GIFT (1T - 1.99T ONLY)"
+titleLabel.Text = "DIRECT GIFTER (1T - 1.99T)"
 titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 titleLabel.Font = Enum.Font.GothamBold
 titleLabel.TextSize = 13
@@ -133,34 +101,36 @@ closeBtn.TextSize = 12
 closeBtn.Parent = mainFrame
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
-local targetInfo = Instance.new("TextLabel")
-targetInfo.Size = UDim2.new(1, -24, 0, 20)
-targetInfo.Position = UDim2.new(0, 12, 0, 38)
-targetInfo.BackgroundTransparency = 1
-targetInfo.Text = "Target ID: " .. tostring(TARGET_USER_ID)
-targetInfo.TextColor3 = Color3.fromRGB(160, 160, 170)
-targetInfo.Font = Enum.Font.Gotham
-targetInfo.TextSize = 11
-targetInfo.TextXAlignment = Enum.TextXAlignment.Left
-targetInfo.Parent = mainFrame
+local infoLabel = Instance.new("TextLabel")
+infoLabel.Size = UDim2.new(1, -24, 0, 20)
+infoLabel.Position = UDim2.new(0, 12, 0, 38)
+infoLabel.BackgroundTransparency = 1
+infoLabel.Text = "Target: " .. tostring(TARGET_USER_ID) .. " | Sent: 0"
+infoLabel.TextColor3 = Color3.fromRGB(160, 160, 170)
+infoLabel.Font = Enum.Font.Gotham
+infoLabel.TextSize = 11
+infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+infoLabel.Parent = mainFrame
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -24, 0, 24)
-statusLabel.Position = UDim2.new(0, 12, 0, 60)
+statusLabel.Size = UDim2.new(1, -24, 0, 34)
+statusLabel.Position = UDim2.new(0, 12, 0, 62)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Status: OFF"
+statusLabel.Text = "Status: OFF (Ready: " .. tostring(#getMatchingPlants()) .. " plants)"
 statusLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
 statusLabel.Font = Enum.Font.GothamSemibold
 statusLabel.TextSize = 11
+statusLabel.TextWrapped = true
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextYAlignment = Enum.TextYAlignment.Top
 statusLabel.Parent = mainFrame
 
 local toggleBtn = Instance.new("TextButton")
 toggleBtn.Size = UDim2.new(1, -24, 0, 38)
-toggleBtn.Position = UDim2.new(0, 12, 0, 92)
+toggleBtn.Position = UDim2.new(0, 12, 0, 112)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
 toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleBtn.Text = "AUTO GIFT 1T: OFF"
+toggleBtn.Text = "START DIRECT GIFT: OFF"
 toggleBtn.Font = Enum.Font.GothamBold
 toggleBtn.TextSize = 13
 toggleBtn.Parent = mainFrame
@@ -171,175 +141,85 @@ local function setStatus(text, color)
 	statusLabel.TextColor3 = color or Color3.fromRGB(220, 220, 230)
 end
 
--- Buka Inventory button di HUD & Tab OngletPlantes
-local function openPlantInventory()
-	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-	if not playerGui then return false end
+-- Proses Equip langsung by ID -> Gift -> Tunggu Diterima
+local function processPlantGift(plant, targetPlayer, remainingCount)
+	local shortInc = "$" .. tostring(Balance.Short(plant.income or 0)) .. "/s"
+	local plantTitle = tostring(plant.plant or "Plant") .. " (" .. shortInc .. ")"
 
-	local inventaire = playerGui:FindFirstChild("Inventaire")
-	local barre = inventaire and inventaire:FindFirstChild("Barre")
-	local invButton = nil
+	setStatus(string.format("Equipping %s [Sisa: %d]", plantTitle, remainingCount), Color3.fromRGB(250, 204, 21))
 
-	if barre then
-		for _, child in ipairs(barre:GetChildren()) do
-			if child.Name:match("^Plante_") then
-				local nomLabel = child:FindFirstChild("Nom")
-				if nomLabel and nomLabel.Text:lower():gsub("%s+", "") == "inventory" then
-					invButton = child
-					break
-				end
-			end
+	-- Jika sedang memegang item lain, drop dulu agar equip baru bersih
+	local currentHold = LocalPlayer:GetAttribute("Holding")
+	if currentHold ~= nil and currentHold ~= plant.id then
+		pcall(function()
+			RequestRemote:InvokeServer("Drop")
+		end)
+		task.wait(0.15)
+	end
+
+	-- Equip langsung pakai Remote "Equip" dengan ID tanaman (bypass limit 300 UI)
+	if LocalPlayer:GetAttribute("Holding") ~= plant.id then
+		local eqOk, eqSuccess, eqMsg = pcall(function()
+			return RequestRemote:InvokeServer("Equip", {
+				id = plant.id
+			})
+		end)
+
+		if not eqOk or not eqSuccess then
+			setStatus("Equip gagal: " .. tostring(eqMsg or "Error"), Color3.fromRGB(248, 113, 113))
+			task.wait(1)
+			return false
 		end
 	end
 
-	local menuInv = playerGui:FindFirstChild("MenuInventory")
-	local fenetre = menuInv and menuInv:FindFirstChild("Fenetre")
-
-	if invButton then
-		if not fenetre or not fenetre.Visible then
-			clickButton(invButton)
-			task.wait(0.35)
-		end
-	end
-
-	menuInv = playerGui:FindFirstChild("MenuInventory")
-	fenetre = menuInv and menuInv:FindFirstChild("Fenetre")
-	local entete = fenetre and fenetre:FindFirstChild("Entete")
-	local ongletPlantes = entete and entete:FindFirstChild("OngletPlantes")
-
-	if ongletPlantes then
-		clickButton(ongletPlantes)
-		task.wait(0.35)
-	end
-
-	return true
-end
-
--- Kumpulkan tanaman HANYA dari rentang 1T/s sampai < 2T/s (1T - 1.999T)
-local function scan1TRangePlants()
-	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-	if not playerGui then return {} end
-
-	local candidates = {}
-
-	-- A. Scan HUD Barre (Plante_1, Plante_2, dst.)
-	local inventaire = playerGui:FindFirstChild("Inventaire")
-	local barre = inventaire and inventaire:FindFirstChild("Barre")
-	if barre then
-		for _, slot in ipairs(barre:GetChildren()) do
-			if slot.Name:match("^Plante_") then
-				local nomLabel = slot:FindFirstChild("Nom")
-				local hautLabel = slot:FindFirstChild("Haut")
-
-				local isInvBtn = nomLabel and nomLabel.Text:lower():gsub("%s+", "") == "inventory"
-				if not isInvBtn and hautLabel and hautLabel.Text ~= "" then
-					local val = parseIncome(hautLabel.Text)
-					if val >= MIN_INCOME and val < MAX_INCOME then
-						table.insert(candidates, {
-							source = "HUD",
-							button = slot,
-							incomeRaw = hautLabel.Text,
-							value = val
-						})
-					end
-				end
-			end
-		end
-	end
-
-	-- B. Scan MenuInventory Liste (Plante_1, Plante_2, dst.)
-	local menuInv = playerGui:FindFirstChild("MenuInventory")
-	local fenetre = menuInv and menuInv:FindFirstChild("Fenetre")
-	local corps = fenetre and fenetre:FindFirstChild("Corps")
-	local liste = corps and corps:FindFirstChild("Liste")
-
-	if liste then
-		for _, slot in ipairs(liste:GetChildren()) do
-			if slot.Name:match("^Plante_") then
-				local etiquette = slot:FindFirstChild("Etiquette")
-				if etiquette and etiquette.Text ~= "" then
-					local val = parseIncome(etiquette.Text)
-					if val >= MIN_INCOME and val < MAX_INCOME then
-						table.insert(candidates, {
-							source = "MENU",
-							button = slot,
-							incomeRaw = etiquette.Text,
-							value = val
-						})
-					end
-				end
-			end
-		end
-	end
-
-	-- Urutkan dari yang terbesar dalam rentang 1T (misal 1.99T dulu baru 1.0T)
-	table.sort(candidates, function(a, b)
-		return a.value > b.value
-	end)
-
-	return candidates
-end
-
--- Proses 1 siklus equip -> gift -> tunggu diterima
-local function processSingleGift(plantData, targetPlayer)
-	if not plantData.button or not plantData.button.Parent then
-		return false
-	end
-
-	setStatus("Equipping " .. plantData.incomeRaw .. " (" .. plantData.source .. ")", Color3.fromRGB(250, 204, 21))
-
-	if plantData.source == "MENU" then
-		openPlantInventory()
-	end
-
-	clickButton(plantData.button)
-
-	local holdWait = 0
-	while not LocalPlayer:GetAttribute("Holding") and holdWait < 25 do
+	-- Pastikan attribute Holding sudah sinkron ke ID tanaman ini
+	local waitHold = 0
+	while LocalPlayer:GetAttribute("Holding") ~= plant.id and waitHold < 20 do
 		if not isRunning then return false end
 		task.wait(0.1)
-		holdWait += 1
+		waitHold += 1
 	end
 
-	local holdingId = LocalPlayer:GetAttribute("Holding")
-	if not holdingId then
+	if LocalPlayer:GetAttribute("Holding") ~= plant.id then
 		return false
 	end
 
-	setStatus("Gifting " .. plantData.incomeRaw .. " -> " .. targetPlayer.Name, Color3.fromRGB(96, 165, 250))
+	setStatus("Sending " .. plantTitle .. " -> " .. targetPlayer.Name, Color3.fromRGB(96, 165, 250))
 
-	local ok, success, msg = pcall(function()
+	local giftOk, giftSuccess, giftMsg = pcall(function()
 		return RequestRemote:InvokeServer("Gift", {
 			to = targetPlayer.UserId
 		})
 	end)
 
-	if not ok or not success then
-		setStatus("Gift gagal: " .. tostring(msg or "Rejected"), Color3.fromRGB(248, 113, 113))
-		task.wait(1.5)
+	if not giftOk or not giftSuccess then
+		setStatus("Gift gagal: " .. tostring(giftMsg or "Rejected"), Color3.fromRGB(248, 113, 113))
+		task.wait(1.2)
 		return false
 	end
 
-	setStatus("Waiting accept (" .. plantData.incomeRaw .. ")...", Color3.fromRGB(192, 132, 252))
-	local acceptTimeout = 0
+	-- Tunggu sampai penerima menerima gift (Holding menjadi nil / berubah)
+	setStatus("Waiting accept: " .. plantTitle, Color3.fromRGB(192, 132, 252))
+	local elapsed = 0
 	while isRunning do
 		if not getTargetInServer() then
 			setStatus("Target keluar server!", Color3.fromRGB(248, 113, 113))
 			return false
 		end
 
-		local currentHolding = LocalPlayer:GetAttribute("Holding")
-		if currentHolding == nil or currentHolding ~= holdingId then
-			setStatus("Accepted! (" .. plantData.incomeRaw .. ")", Color3.fromRGB(74, 222, 128))
-			task.wait(0.5)
+		if LocalPlayer:GetAttribute("Holding") ~= plant.id then
+			sentCount += 1
+			infoLabel.Text = string.format("Target: %d | Sent: %d", TARGET_USER_ID, sentCount)
+			setStatus("Accepted! " .. plantTitle, Color3.fromRGB(74, 222, 128))
+			task.wait(0.35)
 			return true
 		end
 
-		task.wait(0.25)
-		acceptTimeout += 0.25
+		task.wait(0.2)
+		elapsed += 0.2
 
-		if acceptTimeout >= 22 then
-			setStatus("Timeout, mengulang...", Color3.fromRGB(251, 191, 36))
+		if elapsed >= 22 then
+			setStatus("Timeout 22s, mengulang...", Color3.fromRGB(251, 191, 36))
 			return false
 		end
 	end
@@ -347,8 +227,7 @@ local function processSingleGift(plantData, targetPlayer)
 	return false
 end
 
--- Loop utama Auto-Gifter khusus 1T - 1.999T
-local function runAutoGifterLoop()
+local function startDirectLoop()
 	task.spawn(function()
 		while isRunning and screenGui.Parent do
 			local targetPlayer = getTargetInServer()
@@ -364,34 +243,30 @@ local function runAutoGifterLoop()
 				continue
 			end
 
-			setStatus("Scanning 1T - 1.99T plants...", Color3.fromRGB(220, 220, 230))
-			openPlantInventory()
-			task.wait(0.3)
-
-			local filteredPlants = scan1TRangePlants()
-			if #filteredPlants == 0 then
-				setStatus("Tidak ada tanaman 1T - 1.99T tersisa", Color3.fromRGB(160, 160, 170))
-				task.wait(2.5)
+			local queue = getMatchingPlants()
+			if #queue == 0 then
+				setStatus("Selesai! Tidak ada lagi tanaman 1T - 1.99T di inventory.", Color3.fromRGB(74, 222, 128))
+				task.wait(3)
 				continue
 			end
 
-			processSingleGift(filteredPlants[1], targetPlayer)
-			task.wait(0.3)
+			-- Kirim tanaman urutan pertama (terbesar di rentang 1T - 1.99T)
+			processPlantGift(queue[1], targetPlayer, #queue)
+			task.wait(0.2)
 		end
 	end)
 end
 
--- Toggle ON / OFF
 toggleBtn.MouseButton1Click:Connect(function()
 	isRunning = not isRunning
 	if isRunning then
-		toggleBtn.Text = "AUTO GIFT 1T: ON"
+		toggleBtn.Text = "START DIRECT GIFT: ON"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
-		runAutoGifterLoop()
+		startDirectLoop()
 	else
-		toggleBtn.Text = "AUTO GIFT 1T: OFF"
+		toggleBtn.Text = "START DIRECT GIFT: OFF"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
-		setStatus("OFF", Color3.fromRGB(220, 220, 230))
+		setStatus("OFF (Remaining: " .. tostring(#getMatchingPlants()) .. " plants)", Color3.fromRGB(220, 220, 230))
 	end
 end)
 
